@@ -62,6 +62,7 @@ func (p *Pipeline) runOCR(ctx context.Context, doc *store.Document) (string, err
 	if data, ok, err := p.loadCheckpoint(ctx, doc.ID, StageOCR, KindText); err != nil {
 		return "", err
 	} else if ok {
+		markCheckpointHit(ctx)
 		return string(data), nil
 	}
 

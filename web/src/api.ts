@@ -42,12 +42,19 @@ export interface RegulationSection {
   obligations: string[]
 }
 
+export interface SemanticAnalysis {
+  status: 'ok' | 'partial' | 'disabled'
+  extractor_version: string
+  model?: string
+}
+
 export interface Report {
   document_id: string
   generated_at: string
   detector_version: string
   total_findings: number
   regulations: RegulationSection[]
+  semantic_analysis?: SemanticAnalysis | null
 }
 
 export class ApiError extends Error {

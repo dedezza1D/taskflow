@@ -94,3 +94,69 @@ func TestSQLiteUpgradeAddsTaskTenant(t *testing.T) {
 	}
 	again.Close()
 }
+
+// A desktop file from before the extract stage has a CHECK naming only three
+// stages, and SQLite cannot alter it in place.
+func TestSQLiteUpgradeAdmitsExtractStage(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "old.db")
+
+	st, err := NewSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	org := uuid.New()
+	if _, err := st.CreateOrganization(ctx, org, "local"); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := st.CreateDocument(ctx, CreateDocumentParams{
+		Filename: "a.txt", ContentType: "text/plain", StorageURI: "fs://a", OrgID: org,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateArtifact(ctx, doc.ID, "ocr", "text", "fs://a/ocr.txt"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	// The artifact table as an older build created it.
+	old, err := sql.Open("sqlite", sqliteDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE document_artifacts_old (
+		   id TEXT PRIMARY KEY,
+		   document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+		   stage TEXT NOT NULL CHECK (stage IN ('ocr','pii','report')),
+		   kind TEXT NOT NULL, storage_uri TEXT NOT NULL,
+		   created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')));`,
+		`INSERT INTO document_artifacts_old SELECT id, document_id, stage, kind, storage_uri, created_at FROM document_artifacts;`,
+		`DROP TABLE document_artifacts;`,
+		`ALTER TABLE document_artifacts_old RENAME TO document_artifacts;`,
+	} {
+		if _, err := old.ExecContext(ctx, q); err != nil {
+			t.Fatalf("legacy table: %v", err)
+		}
+	}
+	_ = old.Close()
+
+	st, err = NewSQLite(ctx, path)
+	if err != nil {
+		t.Fatalf("opening a legacy file must upgrade it, got %v", err)
+	}
+	defer st.Close()
+
+	if _, err := st.GetArtifact(ctx, doc.ID, "ocr", "text"); err != nil {
+		t.Fatalf("existing artifact lost in the rebuild: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := st.CreateArtifact(ctx, doc.ID, "extract", "extraction", "fs://a/extraction.json"); err != nil {
+			t.Fatalf("upgraded file must admit the extract stage, and keep its unique index: %v", err)
+		}
+	}
+	if arts, err := st.ListArtifacts(ctx, doc.ID); err != nil || len(arts) != 2 {
+		t.Fatalf("artifacts = %d (%v), want 2", len(arts), err)
+	}
+}

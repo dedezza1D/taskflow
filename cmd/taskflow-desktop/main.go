@@ -88,6 +88,11 @@ func main() {
 	cfg := desktopConfig()
 	broker := queue.NewLocal(st, logger)
 
+	extractor, err := desktopExtractor(cfg)
+	if err != nil {
+		logger.Fatal("semantic extraction misconfigured", zap.Error(err))
+	}
+
 	// A bundled tesseract means a scanned document works on a machine where the
 	// user never installed anything. Falling back to PATH keeps `go run` and the
 	// served deployment working unchanged.
@@ -120,9 +125,11 @@ func main() {
 
 	registry := workerpkg.DefaultHandlers()
 	pl := pipeline.New(st, obj, logger, pipeline.Config{
-		OCRTimeout:   cfg.WorkerOCRTimeout,
-		OCRLanguages: cfg.OCRLanguages,
-		TesseractBin: tesseract,
+		OCRTimeout:     cfg.WorkerOCRTimeout,
+		OCRLanguages:   cfg.OCRLanguages,
+		TesseractBin:   tesseract,
+		Extractor:      extractor,
+		ExtractTimeout: cfg.WorkerExtractTimeout,
 	})
 	pl.Register(registry)
 

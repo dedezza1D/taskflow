@@ -16,7 +16,7 @@ The engine underneath is a distributed task queue built for the job (**Go**, **N
 
 The contract, in one sentence:
 
-> TaskFlow runs each document through **OCR → PII → compliance-report** as checkpointed, independently-retryable stages. Every document reaches a terminal outcome — report generated, or dead-lettered at stage X — with at-least-once idempotent execution, bounded durable-attempt retries, and a full per-stage audit, and with **no document content or PII leaking into the queue, DLQ, logs, traces, or audit error fields**.
+> TaskFlow runs each document through **OCR → PII → extract → compliance-report** as checkpointed, independently-retryable stages. Every document reaches a terminal outcome — report generated, or dead-lettered at stage X — with at-least-once idempotent execution, bounded durable-attempt retries, and a full per-stage audit, and with **no document content or PII leaking into the queue, DLQ, logs, traces, or audit error fields**.
 
 See [docs/MANUAL.md](docs/MANUAL.md) for the user manual — the three jobs the
 tool exists for, what each role can do, how to read a verdict, and the known
@@ -71,7 +71,7 @@ flowchart LR
     PG[("PostgreSQL")]
     JS{{"JetStream"}}
     W["Worker"]
-    STAGES["OCR → PII → report<br/>checkpointed"]
+    STAGES["OCR → PII → extract → report<br/>checkpointed"]
     DLQ{{"tasks.dlq"}}
 
     UI --> NGINX --> API
@@ -351,7 +351,7 @@ created by uploading through `/documents`; `POST /tasks` refuses that type.
 
 **Documents (the compliance pipeline)**
 
-- `POST /api/v1/documents` — multipart upload (`file`), starts OCR → PII → report
+- `POST /api/v1/documents` — multipart upload (`file`), starts OCR → PII → extract → report
 - `GET /api/v1/documents` — list
 - `GET /api/v1/documents/{id}` — status, failed stage, artifacts
 - `GET /api/v1/documents/{id}/report` — GDPR/LGPD report (`404 report_not_ready` until generated)
@@ -494,6 +494,10 @@ Environment variables:
 | `OBJECTS_DIR` | `data/objects` | Object storage root, shared by API and worker. Must be absolute with `ENV=prod` — the relative default would give each container its own private copy |
 | `MAX_UPLOAD_BYTES` | `26214400` (25 MiB) | Upload ceiling; larger bodies get `413` |
 | `WORKER_OCR_TIMEOUT` | `2m` | OCR sub-ceiling; must be `< WORKER_MAX_PROCESSING` |
+| `LLM_ENDPOINT` | *(empty)* | Ollama server for the semantic extraction stage, e.g. `http://127.0.0.1:11434` (from the compose worker, `http://host.docker.internal:11434`). Empty turns the stage off and the report says so. The desktop build accepts only a loopback IP |
+| `LLM_MODEL` | *(empty)* | Model tag; required with `LLM_ENDPOINT` |
+| `LLM_CONCURRENCY` | `1` | Simultaneous model calls per process |
+| `WORKER_EXTRACT_TIMEOUT` | `2m` | Extract sub-ceiling; `WORKER_OCR_TIMEOUT` plus this must be `< WORKER_MAX_PROCESSING` |
 | `WORKER_PUBLISH_RECOVERY_DELAY` | `15s` | How long a committed task may sit with no confirmed publish before the reconciler republishes it. Nothing can be working on such a task, so this only has to clear the gap between INSERT and publish |
 | `WORKER_RAW_RETENTION` | `24h` | Safety net for the raw-material sweep. A completed document is shredded **inline**; this bounds only dead-lettered ones |
 | `AUTH_ENABLED` | `true` | `false` runs every request as a single local admin — for the desktop build only; refused when `ENV=prod` |
@@ -510,6 +514,7 @@ Environment variables:
 | `SESSION_TTL` | `12h` | Absolute session lifetime |
 | `OCR_LANGS` | `eng` | Tesseract language packs. Both compose files set `por+eng`, and the worker image ships `por`, `eng` and `deu`; outside Docker, install the packs you name |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | Disables tracing when unset |
+| `OTEL_TRACES_SAMPLER` | *(unset: 10%, parent-based)* | Standard OpenTelemetry variable; `always_on` traces every document |
 | `GRAFANA_ADMIN_PASSWORD` | required (prod compose) | Grafana admin password. `docker-compose.prod.yml` refuses to start without it, because Grafana is served publicly at `/grafana/`. Read only when Grafana first creates its database — on an existing `grafana_data` volume use `grafana cli admin reset-admin-password` |
 
 `OBJECTS_DIR` must point at the **same** storage for the API and the worker —

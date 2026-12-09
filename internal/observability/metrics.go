@@ -64,6 +64,53 @@ var (
 		},
 		[]string{"type"},
 	)
+
+	StageDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Namespace: "taskflow",
+			Name:      "stage_duration_seconds",
+			Help:      "Document pipeline stage duration in seconds, checkpoint hits included.",
+			Buckets:   []float64{0.01, 0.05, 0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300},
+		},
+		[]string{"stage", "outcome"},
+	)
+
+	LLMRequestDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Namespace: "taskflow",
+			Name:      "llm_request_duration_seconds",
+			Help:      "Model call duration in seconds, excluding the wait for a free slot.",
+			Buckets:   []float64{0.25, 0.5, 1, 2.5, 5, 10, 20, 40, 80, 160},
+		},
+		[]string{"model", "outcome"},
+	)
+
+	LLMTokensTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "taskflow",
+			Name:      "llm_tokens_total",
+			Help:      "Tokens processed by the model.",
+		},
+		[]string{"model", "direction"},
+	)
+
+	ExtractStatusTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "taskflow",
+			Name:      "extract_documents_total",
+			Help:      "Documents through the extract stage, by status.",
+		},
+		[]string{"status"},
+	)
+
+	ExtractDiscardedTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "taskflow",
+			Name:      "extract_discarded_total",
+			Help:      "Model proposals dropped, by reason.",
+		},
+		[]string{"reason"},
+	)
 )
 
 func RegisterMetrics() {
@@ -75,6 +122,11 @@ func RegisterMetrics() {
 		TasksCompletedTotal,
 		TasksFailedTotal,
 		TaskDuration,
+		StageDuration,
+		LLMRequestDuration,
+		LLMTokensTotal,
+		ExtractStatusTotal,
+		ExtractDiscardedTotal,
 	)
 }
 

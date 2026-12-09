@@ -262,6 +262,9 @@ func TestDocumentLifecycleAndErasure(t *testing.T) {
 		if len(arts) != 1 {
 			t.Fatalf("artifact rows = %d, want 1", len(arts))
 		}
+		if _, err := st.CreateArtifact(ctx, doc.ID, "extract", "extraction", "fs://documents/x/extraction.json"); err != nil {
+			t.Fatalf("both schemas must admit the extract stage: %v", err)
+		}
 
 		if err := st.MarkRawShredded(ctx, doc.ID); err != nil {
 			t.Fatalf("MarkRawShredded: %v", err)

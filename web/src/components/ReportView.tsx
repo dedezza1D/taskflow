@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Report } from '../api'
+import type { Report, SemanticAnalysis } from '../api'
 import { categoryLabel } from '../lib/compliance'
 import { formatDateTime } from '../lib/format'
 
@@ -18,6 +18,14 @@ const CLASS_LABEL: Record<string, string> = {
   personal_data: 'dado pessoal',
   special_category: 'categoria especial',
   context_dependent: 'depende do contexto',
+}
+
+function semanticLabel(s: SemanticAnalysis): string {
+  if (s.status === 'disabled') return 'análise semântica desligada'
+  const model = s.model ?? s.extractor_version
+  return s.status === 'partial'
+    ? `análise semântica ${model} (parcial)`
+    : `análise semântica ${model}`
 }
 
 function downloadReport(report: Report, filename: string) {
@@ -59,6 +67,9 @@ export function ReportView({
       <p className="report-meta muted">
         {report.total_findings} achado{report.total_findings === 1 ? '' : 's'} ·
         detector {report.detector_version} ·{' '}
+        {report.semantic_analysis && (
+          <>{semanticLabel(report.semantic_analysis)} · </>
+        )}
         {formatDateTime(report.generated_at)}
       </p>
 

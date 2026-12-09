@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dedezza1D/taskflow/internal/extract"
 	"github.com/dedezza1D/taskflow/internal/pii"
 )
 
@@ -147,5 +148,30 @@ func TestReportJSONCarriesNoValues(t *testing.T) {
 		if strings.Contains(strings.ToLower(string(data)), `"`+forbidden+`"`) {
 			t.Fatalf("report JSON exposes a %q field: %s", forbidden, data)
 		}
+	}
+}
+
+func TestBuildReportFlagsSpecialCategories(t *testing.T) {
+	findings := []pii.Finding{{Category: extract.HealthData, Line: 1, Start: 0, End: 8, Length: 8}}
+	rep := BuildReport("doc-5", findings, time.Now())
+	for reg, article := range map[string]string{RegGDPR: "Art. 9(2)", RegLGPD: "Art. 11"} {
+		sec := section(t, rep, reg)
+		if len(sec.Categories) != 1 || !sec.Categories[0].Special || sec.Categories[0].Class != "special_category" {
+			t.Fatalf("%s categories = %+v", reg, sec.Categories)
+		}
+		if !strings.Contains(strings.Join(sec.Obligations, "\n"), article) {
+			t.Fatalf("%s obligations must cite %s: %v", reg, article, sec.Obligations)
+		}
+	}
+}
+
+func TestBuildReportOrdinaryModelCategoryHasNoSpecialDuty(t *testing.T) {
+	findings := []pii.Finding{{Category: extract.PersonName, Line: 1, Start: 0, End: 5, Length: 5}}
+	sec := section(t, BuildReport("doc-6", findings, time.Now()), RegGDPR)
+	if len(sec.Categories) != 1 || sec.Categories[0].Special || sec.Categories[0].Class != "personal_data" {
+		t.Fatalf("categories = %+v", sec.Categories)
+	}
+	if strings.Contains(strings.Join(sec.Obligations, "\n"), "Art. 9(2)") {
+		t.Fatalf("a name alone must not trigger Art. 9: %v", sec.Obligations)
 	}
 }
