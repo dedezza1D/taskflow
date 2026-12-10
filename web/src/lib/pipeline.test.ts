@@ -29,4 +29,13 @@ describe('explainFailure', () => {
     )
     expect(explainFailure('ocr', null).reason).toContain('leitura (OCR)')
   })
+
+  it('explains a semantic model outage without the technical error', () => {
+    const { reason, action } = explainFailure(
+      'extract',
+      'stage extract: semantic model unavailable: model server answered 503',
+    )
+    expect(reason).toMatch(/modelo de análise semântica/)
+    expect(reason + action).not.toMatch(/503|stage extract/i)
+  })
 })

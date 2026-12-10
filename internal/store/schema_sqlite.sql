@@ -115,7 +115,7 @@ CREATE INDEX IF NOT EXISTS idx_documents_raw_pending
 CREATE TABLE IF NOT EXISTS document_artifacts (
   id TEXT PRIMARY KEY,
   document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-  stage TEXT NOT NULL CHECK (stage IN ('ocr','pii','report')),
+  stage TEXT NOT NULL CHECK (stage IN ('ocr','pii','extract','report')),
   kind TEXT NOT NULL,
   storage_uri TEXT NOT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))

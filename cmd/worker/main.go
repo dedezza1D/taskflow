@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/dedezza1D/taskflow/internal/config"
+	"github.com/dedezza1D/taskflow/internal/extract"
+	"github.com/dedezza1D/taskflow/internal/llm"
 	"github.com/dedezza1D/taskflow/internal/logging"
 	"github.com/dedezza1D/taskflow/internal/maintenance"
 	"github.com/dedezza1D/taskflow/internal/objects"
@@ -105,9 +107,20 @@ func main() {
 	if err != nil {
 		logger.Fatal("object store init failed", zap.Error(err))
 	}
+	var extractor *extract.Extractor
+	if cfg.ExtractionEnabled() {
+		extractor = extract.New(llm.New(llm.Config{
+			Endpoint:    cfg.LLMEndpoint,
+			Model:       cfg.LLMModel,
+			Concurrency: cfg.LLMConcurrency,
+		}), extract.Options{})
+		logger.Info("semantic extraction enabled", zap.String("model", cfg.LLMModel))
+	}
 	pl := pipeline.New(st, obj, logger, pipeline.Config{
-		OCRTimeout:   cfg.WorkerOCRTimeout,
-		OCRLanguages: cfg.OCRLanguages,
+		OCRTimeout:     cfg.WorkerOCRTimeout,
+		OCRLanguages:   cfg.OCRLanguages,
+		Extractor:      extractor,
+		ExtractTimeout: cfg.WorkerExtractTimeout,
 	})
 	pl.Register(registry)
 

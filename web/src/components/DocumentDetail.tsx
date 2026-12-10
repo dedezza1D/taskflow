@@ -18,6 +18,11 @@ import { ErasureDialog } from './ErasureDialog'
 const STAGES = [
   { id: 'ocr', label: 'OCR', hint: 'extrai o texto' },
   { id: 'pii', label: 'Detecção', hint: 'encontra identificadores' },
+  {
+    id: 'extract',
+    label: 'Análise semântica',
+    hint: 'nomes, endereços, dados sensíveis',
+  },
   { id: 'report', label: 'Relatório', hint: 'mapeia obrigações' },
 ] as const
 

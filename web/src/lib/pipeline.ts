@@ -6,6 +6,7 @@
 export const STAGE_LABEL: Record<string, string> = {
   ocr: 'leitura (OCR)',
   pii: 'detecção',
+  extract: 'análise semântica',
   report: 'relatório',
 }
 
@@ -64,6 +65,14 @@ const KNOWN: [RegExp, FailureExplanation][] = [
     {
       reason: 'O conteúdo do arquivo não corresponde a um tipo suportado.',
       action: 'Envie PDF, texto ou imagem (PNG, JPEG, TIFF ou BMP).',
+    },
+  ],
+  [
+    /semantic model unavailable/i,
+    {
+      reason: 'O modelo de análise semântica não respondeu.',
+      action:
+        'Avise o administrador e envie o documento de novo quando o serviço do modelo voltar.',
     },
   ],
   [

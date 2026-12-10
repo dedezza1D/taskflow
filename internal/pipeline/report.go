@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
+	"github.com/dedezza1D/taskflow/internal/extract"
 	"github.com/dedezza1D/taskflow/internal/pii"
 	"github.com/dedezza1D/taskflow/internal/store"
 )
@@ -27,6 +29,7 @@ func (p *Pipeline) runPII(ctx context.Context, doc *store.Document, text string)
 	} else if ok {
 		var fa FindingsArtifact
 		if err := json.Unmarshal(data, &fa); err == nil {
+			markCheckpointHit(ctx)
 			return fa.Findings, nil
 		}
 		// Unreadable checkpoint: recompute (idempotent) rather than fail.
@@ -87,35 +90,66 @@ type Report struct {
 	DetectorVersion string              `json:"detector_version"`
 	TotalFindings   int                 `json:"total_findings"`
 	Regulations     []RegulationSection `json:"regulations"`
+	// SemanticAnalysis tells a report with no names or health data apart from
+	// one whose model-based detector never ran.
+	SemanticAnalysis *SemanticSummary `json:"semantic_analysis,omitempty"`
 }
 
-// Per-regulation category framing. No current detector yields special-category
-// (GDPR Art. 9) / sensitive (LGPD Art. 5º II) data; the Special flag is
-// structural so the Presidio NER upgrade (health terms, etc.) slots into the
-// same report shape without changing consumers.
+type SemanticSummary struct {
+	Status           string `json:"status"`
+	ExtractorVersion string `json:"extractor_version"`
+	Model            string `json:"model,omitempty"`
+}
+
+// Per-regulation category framing. Only the model-based categories can be
+// special-category (GDPR Art. 9) / sensitive (LGPD Art. 5º II) data.
 //
 // Notes and obligations are written in Portuguese, like the recovery email: they
 // are read by the people deciding what to do with a document, in the product's
 // language, both on screen and in the exported JSON. Class stays a stable
 // machine value; the interface labels it.
+const byModel = "; detectado por modelo local, sem validação algorítmica"
+
 var regulationMeta = map[string]map[string]CategoryAssessment{
 	RegGDPR: {
-		pii.CategoryEmail:      {Class: "personal_data", Notes: "identificador de contato (Art. 4(1))"},
-		pii.CategoryPhone:      {Class: "personal_data", Notes: "identificador de contato (Art. 4(1)); detecção de melhor esforço, sem dígito verificador"},
-		pii.CategoryCreditCard: {Class: "personal_data", Notes: "dado financeiro (validado pelo algoritmo de Luhn); exige segurança reforçada (Art. 32)"},
-		pii.CategoryIBAN:       {Class: "personal_data", Notes: "dado financeiro (validado por mod-97); exige segurança reforçada (Art. 32)"},
-		pii.CategoryTaxIDDE:    {Class: "personal_data", Notes: "identificador nacional (Steuer-ID alemão, dígito verificador validado)"},
-		pii.CategoryCPF:        {Class: "personal_data", Notes: "identificador nacional (CPF brasileiro, dígito verificador validado)"},
-		pii.CategoryCNPJ:       {Class: "context_dependent", Notes: "identificador de pessoa jurídica (CNPJ); só é dado pessoal quando identifica uma pessoa natural (ex.: empresário individual)"},
+		pii.CategoryEmail:          {Class: "personal_data", Notes: "identificador de contato (Art. 4(1))"},
+		pii.CategoryPhone:          {Class: "personal_data", Notes: "identificador de contato (Art. 4(1)); detecção de melhor esforço, sem dígito verificador"},
+		pii.CategoryCreditCard:     {Class: "personal_data", Notes: "dado financeiro (validado pelo algoritmo de Luhn); exige segurança reforçada (Art. 32)"},
+		pii.CategoryIBAN:           {Class: "personal_data", Notes: "dado financeiro (validado por mod-97); exige segurança reforçada (Art. 32)"},
+		pii.CategoryTaxIDDE:        {Class: "personal_data", Notes: "identificador nacional (Steuer-ID alemão, dígito verificador validado)"},
+		pii.CategoryCPF:            {Class: "personal_data", Notes: "identificador nacional (CPF brasileiro, dígito verificador validado)"},
+		pii.CategoryCNPJ:           {Class: "context_dependent", Notes: "identificador de pessoa jurídica (CNPJ); só é dado pessoal quando identifica uma pessoa natural (ex.: empresário individual)"},
+		extract.PersonName:         {Class: "personal_data", Notes: "identificador direto (Art. 4(1))" + byModel},
+		extract.PostalAddress:      {Class: "personal_data", Notes: "endereço (Art. 4(1))" + byModel},
+		extract.DateOfBirth:        {Class: "personal_data", Notes: "data de nascimento (Art. 4(1))" + byModel},
+		extract.HealthData:         {Class: "special_category", Special: true, Notes: "dado relativo à saúde (Art. 9(1))" + byModel},
+		extract.RacialEthnicOrigin: {Class: "special_category", Special: true, Notes: "origem racial ou étnica (Art. 9(1))" + byModel},
+		extract.PoliticalOpinion:   {Class: "special_category", Special: true, Notes: "opinião política (Art. 9(1))" + byModel},
+		extract.ReligiousBelief:    {Class: "special_category", Special: true, Notes: "convicção religiosa ou filosófica (Art. 9(1))" + byModel},
+		extract.UnionMembership:    {Class: "special_category", Special: true, Notes: "filiação sindical (Art. 9(1))" + byModel},
+		extract.SexLifeOrientation: {Class: "special_category", Special: true, Notes: "vida sexual ou orientação sexual (Art. 9(1))" + byModel},
+		extract.GeneticData:        {Class: "special_category", Special: true, Notes: "dado genético (Art. 9(1))" + byModel},
+		extract.BiometricData:      {Class: "special_category", Special: true, Notes: "dado biométrico, quando usado para identificar a pessoa (Art. 9(1))" + byModel},
 	},
 	RegLGPD: {
-		pii.CategoryEmail:      {Class: "personal_data", Notes: "identificador de contato (Art. 5º, I)"},
-		pii.CategoryPhone:      {Class: "personal_data", Notes: "identificador de contato (Art. 5º, I); detecção de melhor esforço, sem dígito verificador"},
-		pii.CategoryCreditCard: {Class: "personal_data", Notes: "dado financeiro (validado pelo algoritmo de Luhn); exige segurança reforçada (Art. 46)"},
-		pii.CategoryIBAN:       {Class: "personal_data", Notes: "dado financeiro (validado por mod-97); exige segurança reforçada (Art. 46)"},
-		pii.CategoryTaxIDDE:    {Class: "personal_data", Notes: "identificador nacional estrangeiro (Steuer-ID alemão, dígito verificador validado)"},
-		pii.CategoryCPF:        {Class: "personal_data", Notes: "identificador nacional (CPF, dígito verificador validado)"},
-		pii.CategoryCNPJ:       {Class: "context_dependent", Notes: "identificador de pessoa jurídica (CNPJ); só é dado pessoal quando identifica uma pessoa natural (ex.: MEI ou empresário individual)"},
+		pii.CategoryEmail:          {Class: "personal_data", Notes: "identificador de contato (Art. 5º, I)"},
+		pii.CategoryPhone:          {Class: "personal_data", Notes: "identificador de contato (Art. 5º, I); detecção de melhor esforço, sem dígito verificador"},
+		pii.CategoryCreditCard:     {Class: "personal_data", Notes: "dado financeiro (validado pelo algoritmo de Luhn); exige segurança reforçada (Art. 46)"},
+		pii.CategoryIBAN:           {Class: "personal_data", Notes: "dado financeiro (validado por mod-97); exige segurança reforçada (Art. 46)"},
+		pii.CategoryTaxIDDE:        {Class: "personal_data", Notes: "identificador nacional estrangeiro (Steuer-ID alemão, dígito verificador validado)"},
+		pii.CategoryCPF:            {Class: "personal_data", Notes: "identificador nacional (CPF, dígito verificador validado)"},
+		pii.CategoryCNPJ:           {Class: "context_dependent", Notes: "identificador de pessoa jurídica (CNPJ); só é dado pessoal quando identifica uma pessoa natural (ex.: MEI ou empresário individual)"},
+		extract.PersonName:         {Class: "personal_data", Notes: "identificador direto (Art. 5º, I)" + byModel},
+		extract.PostalAddress:      {Class: "personal_data", Notes: "endereço (Art. 5º, I)" + byModel},
+		extract.DateOfBirth:        {Class: "personal_data", Notes: "data de nascimento (Art. 5º, I)" + byModel},
+		extract.HealthData:         {Class: "special_category", Special: true, Notes: "dado referente à saúde (Art. 5º, II)" + byModel},
+		extract.RacialEthnicOrigin: {Class: "special_category", Special: true, Notes: "origem racial ou étnica (Art. 5º, II)" + byModel},
+		extract.PoliticalOpinion:   {Class: "special_category", Special: true, Notes: "opinião política (Art. 5º, II)" + byModel},
+		extract.ReligiousBelief:    {Class: "special_category", Special: true, Notes: "convicção religiosa (Art. 5º, II)" + byModel},
+		extract.UnionMembership:    {Class: "special_category", Special: true, Notes: "filiação a sindicato (Art. 5º, II)" + byModel},
+		extract.SexLifeOrientation: {Class: "special_category", Special: true, Notes: "dado referente à vida sexual (Art. 5º, II)" + byModel},
+		extract.GeneticData:        {Class: "special_category", Special: true, Notes: "dado genético (Art. 5º, II)" + byModel},
+		extract.BiometricData:      {Class: "special_category", Special: true, Notes: "dado biométrico (Art. 5º, II)" + byModel},
 	},
 }
 
@@ -125,10 +159,10 @@ var financialCategories = map[string]bool{
 }
 
 // Deterministic category order ≈ detector precedence order.
-var reportCategoryOrder = []string{
+var reportCategoryOrder = append([]string{
 	pii.CategoryIBAN, pii.CategoryCNPJ, pii.CategoryCreditCard,
 	pii.CategoryCPF, pii.CategoryTaxIDDE, pii.CategoryPhone, pii.CategoryEmail,
-}
+}, extract.Categories...)
 
 // BuildReport turns findings into the compliance report: one section per
 // regulation over the same counts. Pure function — tested directly.
@@ -143,6 +177,10 @@ func BuildReport(documentID string, findings []pii.Finding, now time.Time) Repor
 	}
 
 	hasFinancial := counts[pii.CategoryCreditCard] > 0 || counts[pii.CategoryIBAN] > 0
+	hasSpecial := false
+	for cat := range counts {
+		hasSpecial = hasSpecial || extract.Special(cat)
+	}
 
 	for _, reg := range []string{RegGDPR, RegLGPD} {
 		sec := RegulationSection{Regulation: reg}
@@ -156,14 +194,14 @@ func BuildReport(documentID string, findings []pii.Finding, now time.Time) Repor
 			a.Count = n
 			sec.Categories = append(sec.Categories, a)
 		}
-		sec.Obligations = obligationsFor(reg, rep.TotalFindings > 0, hasFinancial)
+		sec.Obligations = obligationsFor(reg, rep.TotalFindings > 0, hasFinancial, hasSpecial)
 		rep.Regulations = append(rep.Regulations, sec)
 	}
 
 	return rep
 }
 
-func obligationsFor(regulation string, hasFindings, hasFinancial bool) []string {
+func obligationsFor(regulation string, hasFindings, hasFinancial, hasSpecial bool) []string {
 	var out []string
 	switch regulation {
 	case RegGDPR:
@@ -176,6 +214,11 @@ func obligationsFor(regulation string, hasFindings, hasFinancial bool) []string 
 			"Aplicam-se os direitos do titular, incluindo acesso (Art. 15) e apagamento (Art. 17) — o apagamento é feito pela ação Apagar (Art. 17) desta ferramenta.",
 			"Registre esta atividade de tratamento (Art. 30).",
 		)
+		if hasSpecial {
+			out = append(out,
+				"Há dados de categoria especial: o tratamento é proibido salvo se se aplicar uma das exceções do Art. 9(2); avalie também a necessidade de uma avaliação de impacto (Art. 35).",
+			)
+		}
 		if hasFinancial {
 			out = append(out,
 				"Há identificadores financeiros: aplique com cuidado redobrado a segurança do tratamento (Art. 32).",
@@ -191,6 +234,11 @@ func obligationsFor(regulation string, hasFindings, hasFinancial bool) []string 
 			"Aplicam-se os direitos do titular (Art. 18), incluindo confirmação, acesso e eliminação — a eliminação é feita pela ação Apagar desta ferramenta.",
 			"Registre esta atividade de tratamento (Art. 37).",
 		)
+		if hasSpecial {
+			out = append(out,
+				"Há dados pessoais sensíveis: o tratamento só pode ocorrer nas hipóteses do Art. 11, e a ANPD pode exigir relatório de impacto (Art. 38).",
+			)
+		}
 		if hasFinancial {
 			out = append(out,
 				"Há identificadores financeiros: aplique com cuidado redobrado as medidas de segurança do Art. 46.",
@@ -202,14 +250,26 @@ func obligationsFor(regulation string, hasFindings, hasFinancial bool) []string 
 }
 
 // runReport writes the report artifact (checkpoint-first).
-func (p *Pipeline) runReport(ctx context.Context, doc *store.Document, findings []pii.Finding) error {
+func (p *Pipeline) runReport(ctx context.Context, doc *store.Document, findings []pii.Finding, semantic *ExtractionArtifact) error {
 	if _, ok, err := p.loadCheckpoint(ctx, doc.ID, StageReport, KindReport); err != nil {
 		return err
 	} else if ok {
+		markCheckpointHit(ctx)
 		return nil
 	}
 
-	rep := BuildReport(doc.ID.String(), findings, time.Now())
+	all := findings
+	if semantic != nil && len(semantic.Findings) > 0 {
+		all = append(slices.Clone(findings), semantic.Findings...)
+	}
+	rep := BuildReport(doc.ID.String(), all, time.Now())
+	if semantic != nil {
+		rep.SemanticAnalysis = &SemanticSummary{
+			Status:           semantic.Status,
+			ExtractorVersion: semantic.ExtractorVersion,
+			Model:            semantic.Model,
+		}
+	}
 	data, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal report: %w", err)

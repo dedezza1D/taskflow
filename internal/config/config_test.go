@@ -187,3 +187,44 @@ func TestRawRetentionRejectsNegative(t *testing.T) {
 		t.Fatalf("zero raw retention should be legal: %v", err)
 	}
 }
+
+func withExtraction(c *Config) *Config {
+	c.LLMEndpoint = "http://127.0.0.1:11434"
+	c.LLMModel = "m:7b"
+	c.LLMConcurrency = 1
+	c.WorkerExtractTimeout = 2 * time.Minute
+	return c
+}
+
+func TestExtractionIsOffByDefault(t *testing.T) {
+	if valid().ExtractionEnabled() {
+		t.Fatal("extraction must be opt-in")
+	}
+	if err := withExtraction(valid()).Validate(); err != nil {
+		t.Fatalf("extraction baseline should validate: %v", err)
+	}
+}
+
+func TestExtractionRequiresModel(t *testing.T) {
+	c := withExtraction(valid())
+	c.LLMModel = ""
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "LLM_MODEL") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestExtractionEndpointMustBeHTTP(t *testing.T) {
+	c := withExtraction(valid())
+	c.LLMEndpoint = "ftp://127.0.0.1:11434"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "LLM_ENDPOINT") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestExtractionTimeoutsShareTheProcessingCeiling(t *testing.T) {
+	c := withExtraction(valid())
+	c.WorkerExtractTimeout = 3 * time.Minute
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "WORKER_EXTRACT_TIMEOUT") {
+		t.Fatalf("err = %v", err)
+	}
+}

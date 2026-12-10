@@ -114,7 +114,50 @@ func upgradeSQLite(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("restore schema after enqueued_at backfill: %w", err)
 		}
 	}
+
+	// The extract stage (migration 009 on PostgreSQL). SQLite cannot alter a
+	// CHECK constraint, so a file from before it gets the table rebuilt; the
+	// schema then recreates the indexes that went with the old table.
+	var artifactsDDL string
+	if err := db.QueryRowContext(ctx,
+		`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'document_artifacts';`).Scan(&artifactsDDL); err != nil {
+		return err
+	}
+	if !strings.Contains(artifactsDDL, "'extract'") {
+		if err := rebuildArtifactsTable(ctx, db); err != nil {
+			return fmt.Errorf("rebuild document_artifacts for the extract stage: %w", err)
+		}
+		if _, err := db.ExecContext(ctx, sqliteSchema); err != nil {
+			return fmt.Errorf("restore schema after artifact rebuild: %w", err)
+		}
+	}
 	return nil
+}
+
+func rebuildArtifactsTable(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, q := range []string{
+		`CREATE TABLE document_artifacts_v2 (
+		   id TEXT PRIMARY KEY,
+		   document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+		   stage TEXT NOT NULL CHECK (stage IN ('ocr','pii','extract','report')),
+		   kind TEXT NOT NULL,
+		   storage_uri TEXT NOT NULL,
+		   created_at TIMESTAMP NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')));`,
+		`INSERT INTO document_artifacts_v2 (id, document_id, stage, kind, storage_uri, created_at)
+		 SELECT id, document_id, stage, kind, storage_uri, created_at FROM document_artifacts;`,
+		`DROP TABLE document_artifacts;`,
+		`ALTER TABLE document_artifacts_v2 RENAME TO document_artifacts;`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func sqliteHasColumn(ctx context.Context, db *sql.DB, table, column string) (bool, error) {

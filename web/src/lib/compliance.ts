@@ -49,7 +49,7 @@ export function triage(
       verdict: 'pending',
       title: 'Analisando',
       detail:
-        'O documento ainda está passando pelos estágios de OCR, detecção e relatório.',
+        'O documento ainda está passando pelos estágios de OCR, detecção, análise semântica e relatório.',
     }
   }
 
@@ -201,6 +201,17 @@ const CATEGORY_LABELS: Record<string, string> = {
   steuer_id: 'Steuer-ID (DE)',
   email: 'E-mail',
   phone: 'Telefone',
+  person_name: 'Nome',
+  postal_address: 'Endereço',
+  date_of_birth: 'Data de nascimento',
+  health_data: 'Saúde',
+  racial_ethnic_origin: 'Origem racial ou étnica',
+  political_opinion: 'Opinião política',
+  religious_belief: 'Convicção religiosa',
+  union_membership: 'Filiação sindical',
+  sex_life_orientation: 'Vida sexual ou orientação sexual',
+  genetic_data: 'Dado genético',
+  biometric_data: 'Dado biométrico',
 }
 
 export function categoryLabel(category: string): string {

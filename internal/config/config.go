@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -55,6 +56,13 @@ type Config struct {
 	MaxUploadBytes   int64
 	WorkerOCRTimeout time.Duration
 	OCRLanguages     string
+
+	// Semantic extraction. An empty LLMEndpoint turns the stage off, and the
+	// report says so.
+	LLMEndpoint          string
+	LLMModel             string
+	LLMConcurrency       int
+	WorkerExtractTimeout time.Duration
 
 	// Authentication. AuthEnabled false runs every request as a single local
 	// admin — right for the desktop build, wide open for a served deployment,
@@ -119,6 +127,11 @@ func Load() *Config {
 		MaxUploadBytes:   getEnvAsInt64("MAX_UPLOAD_BYTES", 25<<20),
 		WorkerOCRTimeout: getEnvAsDuration("WORKER_OCR_TIMEOUT", 2*time.Minute),
 		OCRLanguages:     getEnv("OCR_LANGS", "eng"),
+
+		LLMEndpoint:          getEnv("LLM_ENDPOINT", ""),
+		LLMModel:             getEnv("LLM_MODEL", ""),
+		LLMConcurrency:       getEnvAsInt("LLM_CONCURRENCY", 1),
+		WorkerExtractTimeout: getEnvAsDuration("WORKER_EXTRACT_TIMEOUT", 2*time.Minute),
 
 		AuthEnabled:   getEnvAsBool("AUTH_ENABLED", true),
 		SecureCookies: getEnvAsBool("SECURE_COOKIES", false),
@@ -202,6 +215,9 @@ func (c *Config) Validate() error {
 	if c.WorkerOCRTimeout >= c.WorkerMaxProcessing {
 		return fmt.Errorf("WORKER_OCR_TIMEOUT must be < WORKER_MAX_PROCESSING")
 	}
+	if err := c.ValidateExtraction(); err != nil {
+		return err
+	}
 	// A negative TTL would sweep raw bytes out from under a document that is
 	// still being retried. Zero is legal and means "shred as soon as the sweep
 	// sees it terminal".
@@ -258,6 +274,34 @@ func isAbsPath(p string) bool {
 // RecoveryEnabled reports whether password recovery by email is configured.
 func (c *Config) RecoveryEnabled() bool {
 	return c.AuthEnabled && (c.SMTPHost != "" || c.MailLogOnlyMode)
+}
+
+func (c *Config) ExtractionEnabled() bool { return c.LLMEndpoint != "" }
+
+// ValidateExtraction is separate from Validate so the desktop build, which does
+// not run the rest of it, can still check these settings.
+func (c *Config) ValidateExtraction() error {
+	if !c.ExtractionEnabled() {
+		return nil
+	}
+	u, err := url.Parse(c.LLMEndpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("LLM_ENDPOINT must be an http(s) URL")
+	}
+	if c.LLMModel == "" {
+		return fmt.Errorf("LLM_MODEL is required when LLM_ENDPOINT is set")
+	}
+	if c.LLMConcurrency < 1 {
+		return fmt.Errorf("LLM_CONCURRENCY must be >= 1")
+	}
+	if c.WorkerExtractTimeout <= 0 {
+		return fmt.Errorf("WORKER_EXTRACT_TIMEOUT must be > 0")
+	}
+	// Both sub-ceilings run inside the same leased attempt.
+	if c.WorkerOCRTimeout+c.WorkerExtractTimeout >= c.WorkerMaxProcessing {
+		return fmt.Errorf("WORKER_OCR_TIMEOUT + WORKER_EXTRACT_TIMEOUT must be < WORKER_MAX_PROCESSING")
+	}
+	return nil
 }
 
 func getEnv(key, def string) string {

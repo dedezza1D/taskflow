@@ -96,8 +96,8 @@ func TestPipelineEndToEnd_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(arts) != 3 {
-		t.Fatalf("artifacts = %d, want 3 (ocr, pii, report)", len(arts))
+	if len(arts) != 4 {
+		t.Fatalf("artifacts = %d, want 4 (ocr, pii, extract, report)", len(arts))
 	}
 
 	// C-guarantee on the pipeline's OWN artifacts: findings and report carry
@@ -150,7 +150,7 @@ func TestPipelineEndToEnd_Integration(t *testing.T) {
 		t.Fatalf("second Handle must be a no-op, got %v", err)
 	}
 	arts2, _ := st.ListArtifacts(ctx, doc.ID)
-	if len(arts2) != 3 {
+	if len(arts2) != 4 {
 		t.Fatalf("re-run changed artifact count: %d", len(arts2))
 	}
 }

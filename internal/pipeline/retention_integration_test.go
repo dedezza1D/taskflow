@@ -98,8 +98,8 @@ func TestShredRawPreservesStageLedger_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(arts) != 3 {
-		t.Fatalf("artifact rows = %d, want 3 — shredding must not erase the ledger", len(arts))
+	if len(arts) != 4 {
+		t.Fatalf("artifact rows = %d, want 4 — shredding must not erase the ledger", len(arts))
 	}
 	if stage := pl.failedStageFromLedger(ctx, doc.ID); stage != StageReport {
 		t.Errorf("failedStageFromLedger = %q after a full run, want %q", stage, StageReport)

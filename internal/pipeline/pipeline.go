@@ -1,7 +1,7 @@
 // Package pipeline is the compliance document pipeline: one document.process
-// task type run as a checkpointed monolith — OCR → PII → report inline, each
-// stage writing its artifact atomically and skipped on retry if that artifact
-// already exists.
+// task type run as a checkpointed monolith — OCR → PII → extract → report
+// inline, each stage writing its artifact atomically and skipped on retry if
+// that artifact already exists.
 //
 // Contract (the repo's one-sentence version): every document reaches a terminal
 // outcome — report generated, or dead-lettered at stage X — with at-least-once
@@ -24,10 +24,17 @@ import (
 	"io"
 	"time"
 
+	"github.com/dedezza1D/taskflow/internal/extract"
 	"github.com/dedezza1D/taskflow/internal/objects"
+	"github.com/dedezza1D/taskflow/internal/observability"
+	"github.com/dedezza1D/taskflow/internal/pii"
 	"github.com/dedezza1D/taskflow/internal/store"
 	"github.com/dedezza1D/taskflow/internal/worker"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
@@ -37,16 +44,18 @@ const TaskType = "document.process"
 // Stage names in execution order — also the ledger the dead-letter wiring uses
 // to derive "failed at stage X" (first stage without a checkpoint).
 const (
-	StageOCR    = "ocr"
-	StagePII    = "pii"
-	StageReport = "report"
+	StageOCR     = "ocr"
+	StagePII     = "pii"
+	StageExtract = "extract"
+	StageReport  = "report"
 )
 
 // Artifact kinds per stage.
 const (
-	KindText     = "text"
-	KindFindings = "findings"
-	KindReport   = "report_json"
+	KindText       = "text"
+	KindFindings   = "findings"
+	KindExtraction = "extraction"
+	KindReport     = "report_json"
 )
 
 // Payload is the task payload: a REFERENCE, never bytes (C1). Document content
@@ -67,6 +76,10 @@ type Config struct {
 	OCRLanguages string
 	// TesseractBin overrides the tesseract binary path (tests); empty = "tesseract".
 	TesseractBin string
+	// Extractor is the model-based detector; nil records the stage as disabled.
+	Extractor *extract.Extractor
+	// ExtractTimeout is the extract stage's own sub-ceiling, like OCRTimeout.
+	ExtractTimeout time.Duration
 }
 
 type Pipeline struct {
@@ -130,19 +143,36 @@ func (p *Pipeline) Handle(ctx context.Context, task *store.Task) error {
 	p.setStatus(ctx, docID, store.DocProcessing, nil)
 
 	// Stage 1 — OCR (checkpointed; resumes here after a mid-OCR crash).
-	text, err := p.runOCR(ctx, doc)
-	if err != nil {
+	var text string
+	if err := p.traced(ctx, StageOCR, func(ctx context.Context) (err error) {
+		text, err = p.runOCR(ctx, doc)
+		return err
+	}); err != nil {
 		return stageOutcome(StageOCR, err)
 	}
 
 	// Stage 2 — PII detection (findings carry category+location, never values).
-	findings, err := p.runPII(ctx, doc, text)
-	if err != nil {
+	var findings []pii.Finding
+	if err := p.traced(ctx, StagePII, func(ctx context.Context) (err error) {
+		findings, err = p.runPII(ctx, doc, text)
+		return err
+	}); err != nil {
 		return stageOutcome(StagePII, err)
 	}
 
-	// Stage 3 — compliance report.
-	if err := p.runReport(ctx, doc, findings); err != nil {
+	// Stage 3 — semantic extraction: what a validated pattern cannot see.
+	var semantic *ExtractionArtifact
+	if err := p.traced(ctx, StageExtract, func(ctx context.Context) (err error) {
+		semantic, err = p.runExtract(ctx, doc, text, findings)
+		return err
+	}); err != nil {
+		return stageOutcome(StageExtract, err)
+	}
+
+	// Stage 4 — compliance report.
+	if err := p.traced(ctx, StageReport, func(ctx context.Context) error {
+		return p.runReport(ctx, doc, findings, semantic)
+	}); err != nil {
 		return stageOutcome(StageReport, err)
 	}
 
@@ -244,6 +274,33 @@ func stageOutcome(stage string, err error) error {
 		return nil
 	}
 	return stageErr(stage, err)
+}
+
+// traced runs one stage under its own span and duration metric. The error is
+// scrubbed before it reaches the span, which is exported.
+func (p *Pipeline) traced(ctx context.Context, stage string, run func(context.Context) error) error {
+	ctx, span := otel.Tracer("taskflow/pipeline").Start(ctx, "pipeline."+stage,
+		trace.WithAttributes(attribute.String("taskflow.stage", stage)))
+	defer span.End()
+
+	start := time.Now()
+	err := run(ctx)
+	outcome := "ok"
+	switch {
+	case errors.Is(err, errDocumentErased):
+		outcome = "erased"
+	case err != nil:
+		outcome = "error"
+		scrubbed := worker.ScrubError(err)
+		span.RecordError(errors.New(scrubbed))
+		span.SetStatus(codes.Error, scrubbed)
+	}
+	observability.StageDuration.WithLabelValues(stage, outcome).Observe(time.Since(start).Seconds())
+	return err
+}
+
+func markCheckpointHit(ctx context.Context) {
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("taskflow.checkpoint_hit", true))
 }
 
 // errDocumentErased reports that the document was erased while a stage was
@@ -404,7 +461,7 @@ func (p *Pipeline) MarkDeadLettered(ctx context.Context, task *store.Task, reaso
 
 func (p *Pipeline) failedStageFromLedger(ctx context.Context, docID uuid.UUID) string {
 	type sk struct{ stage, kind string }
-	for _, s := range []sk{{StageOCR, KindText}, {StagePII, KindFindings}, {StageReport, KindReport}} {
+	for _, s := range []sk{{StageOCR, KindText}, {StagePII, KindFindings}, {StageExtract, KindExtraction}, {StageReport, KindReport}} {
 		if _, err := p.st.GetArtifact(ctx, docID, s.stage, s.kind); errors.Is(err, store.ErrNotFound) {
 			return s.stage
 		}
